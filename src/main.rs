@@ -15,17 +15,22 @@ use relay_price_calc::config::{
 use relay_price_calc::{fonts, shortcut};
 
 const APP_TITLE: &str = "中转站计算工具";
+const APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
 const GITHUB_URL: &str = "https://github.com/A-2788553793/relay-price-calc";
 const FIELDS: [&str; FIELD_COUNT] = ["输入", "输出", "缓存写入", "缓存读取", "平均缓存率"];
 /// 输入停止这么久之后再写盘，避免每敲一个字就保存一次。
 const SAVE_DELAY: Duration = Duration::from_millis(600);
 
 fn main() -> eframe::Result<()> {
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title(APP_TITLE)
+        .with_inner_size([780.0, 800.0])
+        .with_min_inner_size([640.0, 520.0]);
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(APP_ICON_PNG) {
+        viewport = viewport.with_icon(icon);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(APP_TITLE)
-            .with_inner_size([780.0, 800.0])
-            .with_min_inner_size([640.0, 520.0]),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(
@@ -749,5 +754,12 @@ mod tests {
         assert!(matches!(evaluate(&m), ModelResult::Err(_)));
         m.values = ["3".into(), "15".into(), "3.75".into(), "0.3".into(), "80".into()];
         assert!(matches!(evaluate(&m), ModelResult::Ok(c) if (c - 6.84).abs() < 1e-9));
+    }
+
+    #[test]
+    fn embedded_app_icon_decodes_cleanly() {
+        let icon = eframe::icon_data::from_png_bytes(APP_ICON_PNG).expect("内嵌图标 PNG 应可解码");
+        assert_eq!((icon.width, icon.height), (256, 256));
+        assert_eq!(icon.rgba.len(), 256 * 256 * 4);
     }
 }
