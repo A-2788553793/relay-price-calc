@@ -10,7 +10,7 @@ use eframe::egui::{
 use relay_price_calc::calc::{is_equal, parse_number, rank, saving_percent, Prices, Ranked};
 use relay_price_calc::config::{
     self, AppConfig, ModelConfig, DEFAULT_FONT_SIZE, FIELD_COUNT, MAX_FONT_SIZE, MIN_FONT_SIZE,
-    MODEL_COUNT,
+    MIN_WINDOW_SIZE, MODEL_COUNT,
 };
 use relay_price_calc::{fonts, shortcut};
 
@@ -18,14 +18,15 @@ const APP_TITLE: &str = "中转站计算工具";
 const APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
 const GITHUB_URL: &str = "https://github.com/A-2788553793/relay-price-calc";
 const FIELDS: [&str; FIELD_COUNT] = ["输入", "输出", "缓存写入", "缓存读取", "平均缓存率"];
-/// 输入停止这么久之后再写盘，避免每敲一个字就保存一次。
+/// 有未保存的改动时，每隔这么久最多写盘一次。
 const SAVE_DELAY: Duration = Duration::from_millis(600);
 
 fn main() -> eframe::Result<()> {
+    let cfg = config::load();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(APP_TITLE)
-        .with_inner_size([780.0, 800.0])
-        .with_min_inner_size([640.0, 520.0]);
+        .with_inner_size(cfg.window_size)
+        .with_min_inner_size(MIN_WINDOW_SIZE);
     if let Ok(icon) = eframe::icon_data::from_png_bytes(APP_ICON_PNG) {
         viewport = viewport.with_icon(icon);
     }
@@ -36,8 +37,24 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         APP_TITLE,
         options,
-        Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx)))),
+        Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, cfg)))),
     )
+}
+
+/// 只读取普通窗口的内容区尺寸，换算为不受 egui 界面缩放影响的逻辑点。
+fn normal_window_size(input: &egui::RawInput, zoom_factor: f32) -> Option<[f32; 2]> {
+    let viewport = input.viewport();
+    if viewport.minimized == Some(true)
+        || viewport.maximized == Some(true)
+        || viewport.fullscreen == Some(true)
+    {
+        return None;
+    }
+    let [width, height]: [f32; 2] = (input.screen_rect?.size() * zoom_factor).into();
+    [width, height]
+        .iter()
+        .all(|dimension| dimension.is_finite() && *dimension > 0.0)
+        .then(|| [width.max(MIN_WINDOW_SIZE[0]), height.max(MIN_WINDOW_SIZE[1])])
 }
 
 // ───────────────────────────── 计算结果 ─────────────────────────────
@@ -204,8 +221,7 @@ struct App {
 }
 
 impl App {
-    fn new(ctx: &egui::Context) -> Self {
-        let cfg = config::load();
+    fn new(ctx: &egui::Context, cfg: AppConfig) -> Self {
         setup_visuals(ctx);
         let mut app = App {
             saved: cfg.clone(),
@@ -276,6 +292,20 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        // 在 egui 应用本帧的新缩放倍率前，读取与当前倍率匹配的原始尺寸。
+        if let Some(size) = normal_window_size(input, ctx.zoom_factor()) {
+            // 高 DPI 下的小数舍入误差不应让配置反复变脏。
+            if size
+                .iter()
+                .zip(self.cfg.window_size)
+                .any(|(new, old)| (new - old).abs() > 0.01)
+            {
+                self.cfg.window_size = size;
+            }
+        }
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.sync_appearance(ctx);
 
@@ -333,7 +363,7 @@ impl App {
                         }
                         let theme_label = if self.cfg.dark_mode { "浅色" } else { "深色" };
                         if ui
-                            .button(theme_label)
+                            .selectable_label(false, theme_label)
                             .on_hover_text("切换深色 / 浅色主题")
                             .clicked()
                         {
@@ -754,6 +784,40 @@ mod tests {
         assert!(matches!(evaluate(&m), ModelResult::Err(_)));
         m.values = ["3".into(), "15".into(), "3.75".into(), "0.3".into(), "80".into()];
         assert!(matches!(evaluate(&m), ModelResult::Ok(c) if (c - 6.84).abs() < 1e-9));
+    }
+
+    #[test]
+    fn remembers_normal_window_size_independent_of_zoom() {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(720.0, 480.0),
+            )),
+            ..Default::default()
+        };
+        assert_eq!(normal_window_size(&input, 1.25), Some([900.0, 600.0]));
+        assert_eq!(normal_window_size(&input, 1.0), Some([720.0, 520.0]));
+    }
+
+    #[test]
+    fn ignores_non_normal_or_unavailable_window_sizes() {
+        let mut input = egui::RawInput::default();
+        assert_eq!(normal_window_size(&input, 1.0), None);
+        input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::ZERO));
+        assert_eq!(normal_window_size(&input, 1.0), None);
+        input.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1200.0, 900.0),
+        ));
+        for (minimized, maximized, fullscreen) in
+            [(true, false, false), (false, true, false), (false, false, true)]
+        {
+            let viewport = input.viewports.get_mut(&input.viewport_id).unwrap();
+            viewport.minimized = Some(minimized);
+            viewport.maximized = Some(maximized);
+            viewport.fullscreen = Some(fullscreen);
+            assert_eq!(normal_window_size(&input, 1.0), None);
+        }
     }
 
     #[test]

@@ -10,6 +10,8 @@ pub const FIELD_COUNT: usize = 5;
 pub const DEFAULT_FONT_SIZE: f32 = 15.0;
 pub const MIN_FONT_SIZE: f32 = 11.0;
 pub const MAX_FONT_SIZE: f32 = 24.0;
+pub const DEFAULT_WINDOW_SIZE: [f32; 2] = [900.0, 850.0];
+pub const MIN_WINDOW_SIZE: [f32; 2] = [640.0, 520.0];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -73,6 +75,8 @@ pub struct AppConfig {
     pub dark_mode: bool,
     pub font: String,
     pub font_size: f32,
+    /// 普通窗口的内容区尺寸，单位为逻辑点，不含标题栏和边框。
+    pub window_size: [f32; 2],
 }
 
 impl Default for AppConfig {
@@ -82,6 +86,7 @@ impl Default for AppConfig {
             dark_mode: false,
             font: String::new(),
             font_size: DEFAULT_FONT_SIZE,
+            window_size: DEFAULT_WINDOW_SIZE,
         }
     }
 }
@@ -92,6 +97,18 @@ impl AppConfig {
             self.font_size = DEFAULT_FONT_SIZE;
         }
         self.font_size = self.font_size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
+        for ((size, default), min) in self
+            .window_size
+            .iter_mut()
+            .zip(DEFAULT_WINDOW_SIZE)
+            .zip(MIN_WINDOW_SIZE)
+        {
+            *size = if !size.is_finite() || *size <= 0.0 {
+                default
+            } else {
+                size.max(min)
+            };
+        }
         for (index, model) in self.models.iter_mut().enumerate() {
             model.name = model.name.trim().chars().take(30).collect();
             if model.name.is_empty() {
@@ -239,6 +256,7 @@ mod tests {
         assert_eq!(serde_json::from_str::<AppConfig>("{}").unwrap(), AppConfig::default());
         let cfg: AppConfig = serde_json::from_str(r#"{"models":[{}, {"values":["7"]}], "dark_mode":true}"#).unwrap();
         assert!(cfg.dark_mode);
+        assert_eq!(cfg.window_size, DEFAULT_WINDOW_SIZE);
         assert_eq!(cfg.models[1].name, "模型2");
         assert_eq!(cfg.models[1].values, ["7", "", "", "", ""].map(String::from));
         assert_eq!(cfg.models[2], ModelConfig::new(2));
@@ -273,6 +291,21 @@ mod tests {
         assert_eq!(cfg.models[1].name, "新名称");
         assert_eq!(cfg.models[2].name, "😀中".repeat(15));
         assert_eq!(cfg.models[0].values[0], "  ８０％ ");
+    }
+
+    #[test]
+    fn sanitize_repairs_invalid_window_sizes() {
+        let mut cfg = AppConfig::default();
+        for (size, expected) in [
+            ([f32::NAN, f32::INFINITY], DEFAULT_WINDOW_SIZE),
+            ([0.0, -1.0], DEFAULT_WINDOW_SIZE),
+            ([500.0, 400.0], MIN_WINDOW_SIZE),
+            ([950.5, 690.0], [950.5, 690.0]),
+        ] {
+            cfg.window_size = size;
+            cfg.sanitize();
+            assert_eq!(cfg.window_size, expected);
+        }
     }
 
     #[test]
@@ -356,7 +389,11 @@ mod tests {
         let dir = TempDir::new();
         let path = dir.path().join("nested/config.json");
         save_to(&path, &AppConfig::default()).unwrap();
-        let mut cfg = AppConfig { dark_mode: true, ..Default::default() };
+        let mut cfg = AppConfig {
+            dark_mode: true,
+            window_size: [960.5, 640.0],
+            ..Default::default()
+        };
         cfg.models[3].values[1] = " 1.00 ".into();
         save_to(&path, &cfg).unwrap();
         assert_eq!(load_from(&path), cfg);
